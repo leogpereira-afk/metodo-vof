@@ -229,18 +229,18 @@ function lerCsp() {
   return { document, meta: metas[0], texto, dir };
 }
 
-test('index.html: CSP com script-src \'self\', sem \'unsafe-eval\' e sem curinga', () => {
+test('index.html: CSP com script-src da casa e do Google, sem \'unsafe-eval\' e sem curinga', () => {
   const { texto, dir } = lerCsp();
-  assert.deepEqual(dir['script-src'], ["'self'"]);
+  assert.deepEqual(dir['script-src'], ["'self'", 'https://accounts.google.com']);
   assert.deepEqual(dir['default-src'], ["'self'"]);
   assert.deepEqual(dir['object-src'], ["'none'"]);
   assert.deepEqual(dir['base-uri'], ["'none'"]);
   assert.deepEqual(dir['form-action'], ["'self'"]);
-  assert.deepEqual(dir['frame-src'], ["'none'"]);
-  assert.deepEqual(dir['connect-src'], ["'self'", 'https://heveemylixartyijxewh.supabase.co']);
+  assert.deepEqual(dir['frame-src'], ['https://accounts.google.com']);
+  assert.deepEqual(dir['connect-src'], ["'self'", 'https://heveemylixartyijxewh.supabase.co', 'https://accounts.google.com']);
   assert.deepEqual(dir['img-src'], ["'self'", 'data:', 'blob:']);
   assert.deepEqual(dir['font-src'], ["'self'", 'https://fonts.gstatic.com']);
-  assert.deepEqual(dir['style-src'], ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com']);
+  assert.deepEqual(dir['style-src'], ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com', 'https://accounts.google.com']);
   assert.doesNotMatch(texto, /unsafe-eval|unsafe-hashes|strict-dynamic/);
   for (const [nome, fontes] of Object.entries(dir)) {
     for (const f of fontes) {
@@ -277,7 +277,7 @@ test('CSP: cobre o backend do config.js e as fontes do Google; o código não de
     const href = l.getAttribute('href');
     if (/^https:/.test(href)) assert.ok(dir['style-src'].includes(new URL(href).origin), href);
   }
-  for (const nome of ['app.js', 'metodo.js', 'store.js', 'auth.js', 'config.js']) {
+  for (const nome of ['app.js', 'metodo.js', 'store.js', 'auth.js', 'config.js', 'entrada-google.js']) {
     const codigo = ler(nome);
     assert.doesNotMatch(codigo, /<[a-zA-Z][^<>]*\son[a-z]+\s*=/, nome + ': HTML gerado com on*, que a CSP bloqueia');
     assert.doesNotMatch(codigo, /\beval\(|new Function\(|set(?:Timeout|Interval)\(\s*['"`]/, nome + ': código em texto, que a CSP bloqueia');
@@ -286,9 +286,9 @@ test('CSP: cobre o backend do config.js e as fontes do Google; o código não de
 });
 
 /* ───────────── service worker ───────────── */
-test('sw.js: cache na versão nova (vof-shell-v5) e SHELL com tudo que o index.html e o manifesto pedem', () => {
+test('sw.js: cache na versão nova (vof-shell-v6) e SHELL com tudo que o index.html e o manifesto pedem', () => {
   const sw = ler('sw.js');
-  assert.match(sw, /const CACHE = 'vof-shell-v5';/);
+  assert.match(sw, /const CACHE = 'vof-shell-v6';/);
   assert.doesNotMatch(sw, /vof-shell-v[12]'/);
   assert.match(sw, /const MEU_PREFIXO = 'vof-';/, 'a limpeza apaga a v1 e só as caches deste sistema');
   const shell = [...(/const SHELL\s*=\s*\[([\s\S]*?)\]/.exec(sw)[1]).matchAll(/'([^']+)'/g)].map(m => m[1]);

@@ -94,6 +94,8 @@ const ESTADO = {
   redesenhoPendente: false,
   // Só o fato de haver uma troca de senha em voo. A senha em si nunca mora aqui.
   senha: { enviando: false },
+  // Entrada com Google. O crachá, quando vem, mora em vof_cracha como o da senha.
+  google: { entrando: false, senhaAberta: false, aviso: '', avisoTipo: 'amarelo', clientId: '', semBotao: false, enviando: false, geracao: 0 },
 };
 
 const souAdmin = () => !!(ESTADO.sessao && ESTADO.sessao.papel === 'admin');
@@ -199,12 +201,25 @@ function encerrarSessao(recado) {
   ESTADO.diag.rascunho = null;
   ESTADO.plano.rascunhos = {};
   ESTADO.senha = { enviando: false };
+  ESTADO.google.entrando = false;
+  ESTADO.google.senhaAberta = false;
+  ESTADO.google.aviso = '';
+  ESTADO.google.avisoTipo = 'amarelo';
+  ESTADO.google.clientId = '';
+  ESTADO.google.semBotao = false;
+  ESTADO.google.enviando = false;
+  ESTADO.google.geracao += 1;
   ESTADO.sync = { estado: 'nunca', erro: '' };
   $$('#overlays dialog').forEach(d => d.remove());
   renderApp();
 }
 function sairDaConta() {
-  const fazer = () => { STORE.limparConta(); location.hash = '#/'; encerrarSessao(''); };
+  // Sair de propósito desliga a entrada automática neste navegador. Crachá
+  // vencido não passa por aqui, então não desliga.
+  const fazer = () => {
+    try { if (typeof EntradaGoogle !== 'undefined' && typeof EntradaGoogle.aoSair === 'function') EntradaGoogle.aoSair(); } catch {}
+    STORE.limparConta(); location.hash = '#/'; encerrarSessao('');
+  };
   const n = STORE.contarRascunhos();
   if (!n) { fazer(); return; }
   const veu = abrirModal('<h2>Sair</h2><p>Há ' + n + ' rascunho(s) neste aparelho que ainda não foram salvos no servidor. Sair apaga esses rascunhos.</p>' +
@@ -304,23 +319,267 @@ function vazioHonesto(texto) {
 }
 
 /* ══════════ login ══════════ */
+// O Google é a porta da frente. A senha da casa continua igual, recolhida
+// atrás do botão, e o crachá que volta é o mesmo de sempre (vof_cracha).
+const URL_ENTRADA_GOOGLE = 'https://heveemylixartyijxewh.supabase.co/functions/v1/acesso-entrar';
+const SCRIPT_GOOGLE = 'https://accounts.google.com/gsi/client?hl=pt-BR';
+const AVISO_SEM_BOTAO = 'Não consegui carregar o botão do Google. Entre com usuário e senha.';
+const MOTIVOS_ABRIR_SENHA = ['sem-client-id', 'script', 'pendente', 'nao_vinculada', 'desativada', 'revogada', 'sem_config'];
+const ESPERA_GOOGLE_MS = 8000;
+
+function ocultar(el, sim) {
+  if (!el) return;
+  if (sim) el.setAttribute('hidden', '');
+  else el.removeAttribute('hidden');
+}
+function podeTentarGoogle() {
+  if (typeof EntradaGoogle === 'undefined' || typeof EntradaGoogle.entrarSistema !== 'function') return false;
+  try { return localStorage.getItem('impresilk_google_sem_auto') !== '1'; } catch { return false; }
+}
+function renderEntrando(app) {
+  document.body.classList.remove('modo-palco');
+  document.title = 'Entrando · Método V.O.F.';
+  app.innerHTML =
+    '<div class="tela-login"><div class="cartao-login" role="status" aria-live="polite" aria-busy="true">' +
+    '<img src="./icone-192.png" alt="" width="84" height="84">' +
+    '<h1>Método V.O.F.</h1>' +
+    '<p class="entrando-estado">Entrando…</p>' +
+    '</div></div>';
+}
+function aplicarQuedaGoogle(r) {
+  const g = ESTADO.google;
+  const motivo = (r && r.motivo) || '';
+  g.semBotao = motivo === 'sem-client-id';
+  if (g.semBotao) g.clientId = '';
+  g.senhaAberta = MOTIVOS_ABRIR_SENHA.includes(motivo) || motivo === 'rede';
+  if (r && r.erro) { g.aviso = String(r.erro); g.avisoTipo = 'vermelho'; }
+  else if (motivo === 'rede') { g.aviso = 'Sem conexão: não consegui entrar com o Google.'; g.avisoTipo = 'vermelho'; }
+  else if (motivo === 'sem-client-id') { g.aviso = AVISO_SEM_BOTAO; g.avisoTipo = 'amarelo'; }
+  else { g.aviso = ''; g.avisoTipo = 'amarelo'; }
+}
+function entrarPeloCrachaGuardado() {
+  const sessao = sessaoInicial();
+  if (!sessao) return false;
+  ESTADO.sessao = sessao;
+  ESTADO.recadoLogin = '';
+  ESTADO.google.aviso = '';
+  ESTADO.google.senhaAberta = false;
+  ESTADO.google.semBotao = false;
+  ESTADO.loginUsuario = '';
+  renderApp();
+  confirmarSessao();
+  return true;
+}
+function tentarEntradaGoogle() {
+  ESTADO.google.entrando = true;
+  const app = $('#app');
+  if (app) renderEntrando(app);
+  const pedido = EntradaGoogle.entrarSistema('vof', AUTH.CHAVE);
+  const teto = new Promise(resolve => {
+    let terminou = false;
+    const fim = v => { if (terminou) return; terminou = true; clearTimeout(timer); resolve(v); };
+    const timer = setTimeout(() => fim({ motivo: 'silencio' }), ESPERA_GOOGLE_MS);
+    pedido.then(v => fim(v), () => fim({ motivo: 'rede' }));
+  });
+  teto.then(r => {
+    if (!ESTADO.google.entrando) return;
+    ESTADO.google.entrando = false;
+    if (ESTADO.sessao) return;
+    if (r && r.token && entrarPeloCrachaGuardado()) return;
+    aplicarQuedaGoogle(r);
+    renderApp();
+  });
+}
+function pintarAvisoGoogle() {
+  const el = $('#lg-aviso-google');
+  if (!el) return;
+  const g = ESTADO.google;
+  if (!g.aviso) { el.innerHTML = ''; el.removeAttribute('role'); return; }
+  el.setAttribute('role', 'alert');
+  el.innerHTML = avisoHTML(g.aviso, g.avisoTipo || 'amarelo');
+}
+function falhaGoogle(geracao, texto, semBotao) {
+  const g = ESTADO.google;
+  if (geracao !== g.geracao || ESTADO.sessao || g.entrando) return;
+  g.senhaAberta = true;
+  if (semBotao) { g.semBotao = true; g.clientId = ''; }
+  if (texto && !g.aviso) { g.aviso = texto; g.avisoTipo = 'amarelo'; }
+  ocultar($('#form-login'), false);
+  const abrir = $('#lg-abrir-senha');
+  if (abrir) {
+    abrir.setAttribute('aria-expanded', 'true');
+    if (g.semBotao && !g.clientId) ocultar(abrir, true);
+  }
+  if (g.semBotao && !g.clientId) ocultar($('#lg-google'), true);
+  pintarAvisoGoogle();
+}
+function larguraDoBotaoGoogle(caixa) {
+  // A largura do botão do Google é em pixels e não encolhe sozinha. Mede a
+  // área útil do cartão (sem o respiro) para não vazar no celular.
+  let livre = 0;
+  const cartao = caixa.closest && caixa.closest('.cartao-login');
+  if (cartao && typeof getComputedStyle === 'function') {
+    try {
+      const cs = getComputedStyle(cartao);
+      const pl = parseFloat(cs.paddingLeft) || 0;
+      const pr = parseFloat(cs.paddingRight) || 0;
+      if (cartao.clientWidth) livre = cartao.clientWidth - pl - pr;
+    } catch {}
+  }
+  if (!livre) livre = caixa.clientWidth || (caixa.parentElement && caixa.parentElement.clientWidth) || 0;
+  const medida = livre ? Math.floor(livre) - 2 : 280;
+  return Math.max(200, Math.min(320, medida));
+}
+function carregarGis() {
+  const pronto = window.google && window.google.accounts && window.google.accounts.id;
+  if (pronto) return Promise.resolve(pronto);
+  return new Promise((resolve, reject) => {
+    const tag = document.createElement('script');
+    tag.src = SCRIPT_GOOGLE;
+    tag.async = true;
+    tag.onload = () => {
+      const gis = window.google && window.google.accounts && window.google.accounts.id;
+      if (gis) resolve(gis); else reject(new Error('sem google'));
+    };
+    tag.onerror = () => reject(new Error('script'));
+    document.head.appendChild(tag);
+  });
+}
+async function prepararBotaoGoogle(geracao) {
+  const g = ESTADO.google;
+  if (typeof EntradaGoogle === 'undefined' || typeof EntradaGoogle.clientId !== 'function') {
+    falhaGoogle(geracao, AVISO_SEM_BOTAO, true);
+    return;
+  }
+  let id = '';
+  try { id = await EntradaGoogle.clientId(); } catch { id = ''; }
+  if (geracao !== g.geracao || ESTADO.sessao || g.entrando) return;
+  if (!id) { falhaGoogle(geracao, g.aviso || AVISO_SEM_BOTAO, true); return; }
+  g.clientId = id;
+  g.semBotao = false;
+  ocultar($('#lg-google'), false);
+  const abrir = $('#lg-abrir-senha');
+  if (abrir) ocultar(abrir, false);
+  const caixa = $('#lg-google-botao');
+  if (!caixa) return;
+  try {
+    const gis = await carregarGis();
+    if (geracao !== ESTADO.google.geracao || ESTADO.sessao || !caixa.parentNode) return;
+    gis.initialize({
+      client_id: id,
+      callback: resp => { if (resp && resp.credential) receberCredencialGoogle(resp.credential, geracao); },
+      ux_mode: 'popup',
+      auto_select: false,
+      cancel_on_tap_outside: true,
+    });
+    caixa.textContent = '';
+    const largura = larguraDoBotaoGoogle(caixa);
+    gis.renderButton(caixa, {
+      type: 'standard', theme: 'outline', size: 'large', text: 'signin_with',
+      shape: 'rectangular', width: largura, locale: 'pt-BR', logo_alignment: 'left',
+    });
+  } catch { falhaGoogle(geracao, AVISO_SEM_BOTAO, false); }
+}
+async function receberCredencialGoogle(credential, geracao) {
+  const g = ESTADO.google;
+  if (!credential || g.enviando || ESTADO.sessao || g.entrando || geracao !== g.geracao) return;
+  g.enviando = true;
+  const bt = $('#lg-entrar');
+  if (bt) bt.disabled = true;
+  try {
+    let r, b = null;
+    try {
+      r = await fetch(URL_ENTRADA_GOOGLE, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'entrarGoogle', idToken: credential }),
+      });
+      try { b = await r.json(); } catch { b = null; }
+    } catch {
+      if (geracao !== ESTADO.google.geracao || ESTADO.sessao) return;
+      g.aviso = 'Sem conexão: não consegui entrar com o Google.';
+      g.avisoTipo = 'vermelho';
+      g.senhaAberta = true;
+      ocultar($('#form-login'), false);
+      const abrir = $('#lg-abrir-senha');
+      if (abrir) abrir.setAttribute('aria-expanded', 'true');
+      pintarAvisoGoogle();
+      return;
+    }
+    if (geracao !== ESTADO.google.geracao || ESTADO.sessao) return;
+    const token = b && b.crachas && b.crachas.vof && b.crachas.vof.token;
+    if (!r.ok || !token) {
+      const motivo = (b && b.motivo) || 'recusado';
+      g.aviso = (b && (b.erro || b.error)) || 'Não consegui entrar com o Google.';
+      g.avisoTipo = 'vermelho';
+      if (MOTIVOS_ABRIR_SENHA.includes(motivo)) g.senhaAberta = true;
+      if (!$('#form-login')) { renderApp(); return; }
+      if (g.senhaAberta) {
+        ocultar($('#form-login'), false);
+        const abrir = $('#lg-abrir-senha');
+        if (abrir) abrir.setAttribute('aria-expanded', 'true');
+      }
+      pintarAvisoGoogle();
+      return;
+    }
+    try {
+      localStorage.removeItem('impresilk_google_sem_auto');
+      localStorage.setItem(AUTH.CHAVE, token);
+    } catch {
+      g.aviso = 'Não consegui guardar o acesso neste aparelho (memória cheia ou navegação privada).';
+      g.avisoTipo = 'vermelho';
+      pintarAvisoGoogle();
+      return;
+    }
+    if (!entrarPeloCrachaGuardado()) {
+      g.aviso = ESTADO.recadoLogin || 'Não consegui entrar com o Google.';
+      g.avisoTipo = 'vermelho';
+      renderApp();
+    }
+  } finally {
+    ESTADO.google.enviando = false;
+    const botao = $('#lg-entrar');
+    if (botao && !ESTADO.sessao) { botao.disabled = false; botao.textContent = 'Entrar'; }
+  }
+}
 function renderLogin(app) {
+  const g = ESTADO.google;
+  g.geracao += 1;
+  const geracao = g.geracao;
+  const aberta = g.senhaAberta === true;
+  const esconderGoogle = g.semBotao && !g.clientId;
   document.body.classList.remove('modo-palco');
   document.title = 'Entrar · Método V.O.F.';
   app.innerHTML =
-    '<div class="tela-login"><form class="cartao-login" id="form-login" novalidate>' +
+    '<div class="tela-login"><div class="cartao-login">' +
     '<img src="./icone-192.png" alt="" width="84" height="84">' +
     '<h1>Método V.O.F.</h1>' +
     '<p class="sub2">Entre com a sua conta da casa, a mesma do Painel.</p>' +
     (ESTADO.recadoLogin ? '<div class="aviso amarelo" role="alert">' + esc(ESTADO.recadoLogin) + '</div>' : '') +
+    '<div id="lg-aviso-google"></div>' +
+    '<div class="login-google" id="lg-google"' + (esconderGoogle ? ' hidden' : '') + '>' +
+    '<p class="login-google-titulo">Entrar com Google</p>' +
+    '<p class="sr">Entrar com Google</p>' +
+    '<div class="login-google-botao" id="lg-google-botao"></div>' +
+    '</div>' +
+    '<button type="button" class="login-senha-link" id="lg-abrir-senha" aria-expanded="' + (aberta ? 'true' : 'false') + '" aria-controls="form-login"' + (esconderGoogle ? ' hidden' : '') + '>Não tem Google? Entrar com usuário e senha</button>' +
+    '<form id="form-login" novalidate' + (aberta ? '' : ' hidden') + '>' +
     '<div class="campo"><label for="lg-u">Usuário</label><input id="lg-u" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" value="' + esc(ESTADO.loginUsuario) + '"></div>' +
     '<div class="campo"><label for="lg-s">Senha</label><input id="lg-s" type="password" autocomplete="current-password"></div>' +
     '<div id="lg-erro" role="alert"></div>' +
     '<button class="botao largo" type="submit" id="lg-entrar">Entrar</button>' +
+    '</form>' +
     '<p class="dica centro">Quem entra pelo Painel já chega aqui com o acesso aberto. Participantes das turmas não têm conta.</p>' +
-    '</form></div>';
+    '</div></div>';
+  pintarAvisoGoogle();
   const form = $('#form-login');
   $('#lg-u').addEventListener('input', e => { ESTADO.loginUsuario = e.target.value; });
+  const abrirSenha = $('#lg-abrir-senha');
+  if (abrirSenha) abrirSenha.addEventListener('click', () => {
+    g.senhaAberta = !g.senhaAberta;
+    ocultar($('#form-login'), !g.senhaAberta);
+    abrirSenha.setAttribute('aria-expanded', g.senhaAberta ? 'true' : 'false');
+    if (g.senhaAberta) { const u = $('#lg-u'); if (u && typeof u.focus === 'function') u.focus(); }
+  });
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
     const u = $('#lg-u').value.trim(), s = $('#lg-s').value;
@@ -336,6 +595,8 @@ function renderLogin(app) {
       STORE.setUser(sessao);
       ESTADO.sessao = sessao;
       ESTADO.recadoLogin = ''; ESTADO.loginUsuario = '';
+      ESTADO.google.aviso = '';
+      ESTADO.google.senhaAberta = false;
       if (sessao.trocarSenha) location.hash = '#/senha';
       renderApp();
       confirmarSessao();
@@ -346,6 +607,7 @@ function renderLogin(app) {
       erro.innerHTML = avisoHTML(msg, 'vermelho');
     }
   });
+  prepararBotaoGoogle(geracao);
 }
 
 /* ══════════ trocar a senha ══════════ */
@@ -2391,6 +2653,7 @@ function renderApp(opcoes) {
   const app = $('#app'); if (!app) return;
   const antes = ESTADO.rota.nome + '/' + ESTADO.rota.arg;
   lerRota();
+  if (ESTADO.google.entrando) { renderEntrando(app); return; }
   if (!ESTADO.sessao) { pararPoll(); renderLogin(app); return; }
   // Senha provisória: enquanto ela não for trocada, o app inteiro fica atrás
   // da troca. Vem antes de tudo (palco e controle inclusive), para nenhuma
@@ -2417,13 +2680,14 @@ function renderApp(opcoes) {
   // Recarregar a página no meio da aula (F5, projetor que reinicia) volta ao
   // slide em que estava, não ao primeiro.
   ESTADO.apres.indice = indiceLembrado();
-  window.addEventListener('hashchange', () => renderApp());
+  window.addEventListener('hashchange', () => { if (!ESTADO.google.entrando) renderApp(); });
   // Um único ouvinte para a casca: atualiza apenas o resumo, sem fechar a missão.
   window.addEventListener('vof-jornada-atualizada', pintarJornadaInicio);
   document.addEventListener('keydown', teclaGlobal);
   document.addEventListener('fullscreenchange', () => { const b = $('[data-p=tela]'); if (b) b.textContent = document.fullscreenElement ? 'Sair da tela cheia' : 'Tela cheia'; });
-  renderApp();
-  if (ESTADO.sessao) confirmarSessao();
+  if (ESTADO.sessao) { renderApp(); confirmarSessao(); }
+  else if (podeTentarGoogle()) tentarEntradaGoogle();
+  else renderApp();
   const atualizarConta = () => { STORE.atualizar(); window.VOFJornada?.sincronizar(); };
   setInterval(() => { if (ESTADO.sessao && document.visibilityState !== 'hidden' && !['palco', 'controle'].includes(ESTADO.rota.nome)) atualizarConta(); }, 60000);
   document.addEventListener('visibilitychange', () => { if (ESTADO.sessao && document.visibilityState === 'visible') atualizarConta(); });

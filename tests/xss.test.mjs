@@ -408,6 +408,7 @@ test('XSS: papel e nome do crachá, recado do servidor no login e erro de sincro
   // Login: usuário digitado e recado de erro do servidor de autenticação.
   const trocas = { 'auth:login': () => ({ status: 401, corpo: { erro: carga('login.erro') } }) };
   const p2 = abrir(f, { cracha: null, servidor: comTrocas(servidorFalso({}), trocas) });
+  await assentar();
   conferir(p2, 'login');
   const u = p2.document.querySelector('#lg-u');
   u.value = carga('login.usuario'); p2.evento(u, 'input');
