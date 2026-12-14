@@ -8,8 +8,10 @@
 //
 // ENTRADA ÚNICA: o Painel grava o crachá do V.O.F. na chave "vof_cracha"
 // (mesmo endereço, mesmo localStorage) e NÃO grava o usuário, porque não
-// conhece o formato interno de cada app. Por isso existe dono(): quem chega
-// pelo Painel entra lendo o dono do próprio crachá, sem ver a tela de senha.
+// conhece o formato interno de cada app. O Google da casa
+// (entrada-google.js) grava o mesmo crachá nessa chave. Por isso existe
+// dono(): quem chega pelo Painel ou pelo Google entra lendo o dono do
+// próprio crachá, sem ver a tela de senha.
 // Foi exatamente esse defeito que trancou o Léo fora do PCP em 16/08.
 
 const AUTH = (() => {

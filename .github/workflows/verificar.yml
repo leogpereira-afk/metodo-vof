@@ -20,7 +20,7 @@ jobs:
 
       - name: Sintaxe dos scripts do app
         run: |
-          for f in config.js auth.js store.js metodo.js app.js sw.js; do
+          for f in config.js auth.js entrada-google.js store.js metodo.js app.js sw.js; do
             node --check "$f"
           done
 

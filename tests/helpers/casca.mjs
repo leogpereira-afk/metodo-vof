@@ -78,6 +78,11 @@ export function servidorFalso({ dados = {}, arquivados = {}, conteudo = null, pa
   async function fetchFalso(url, init) {
     const corpo = JSON.parse(init && init.body ? init.body : '{}');
     const auth = (init && init.headers && (init.headers.Authorization || init.headers.authorization)) || '';
+    if (String(url).includes('/acesso-entrar')) {
+      chamadas.push({ porta: 'acesso-entrar', ...corpo, auth });
+      if (corpo.action === 'configGoogle') return resposta(200, { clientId: '' });
+      return resposta(401, { ok: false, motivo: 'nao_vinculada', erro: 'Conta não vinculada.' });
+    }
     if (String(url).endsWith('/equipe-auth')) {
       chamadas.push({ porta: 'equipe-auth', ...corpo, auth });
       if (falhas.eu === 'rede') throw new TypeError('Failed to fetch');
