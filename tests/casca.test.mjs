@@ -916,13 +916,13 @@ test('index.html carrega config, auth, store, jornada, metodo e app nessa ordem,
   assert.ok(refs.includes('./metodo.css') && refs.includes('./styles.css'));
 });
 
-test('manifesto e service worker: caminhos relativos, cache vof-shell-v6', () => {
+test('manifesto e service worker: caminhos relativos, cache vof-shell-v7', () => {
   const man = JSON.parse(ler('manifest.webmanifest'));
   assert.equal(man.start_url, './');
   assert.equal(man.scope, './');
   for (const i of man.icons) assert.match(i.src, /^\.\//);
   const sw = ler('sw.js');
-  assert.match(sw, /const CACHE = 'vof-shell-v6'/);
+  assert.match(sw, /const CACHE = 'vof-shell-v7'/);
   const shell = /const SHELL\s*=\s*\[([\s\S]*?)\]/.exec(sw)[1];
   for (const m of shell.matchAll(/'([^']+)'/g)) assert.match(m[1], /^\.\//);
 });
@@ -930,7 +930,7 @@ test('manifesto e service worker: caminhos relativos, cache vof-shell-v6', () =>
 test('service worker: ignora supabase.co, outros endereços e tudo que não é GET', () => {
   const ouvintes = {};
   const ctx = vm.createContext({
-    self: { addEventListener: (t, f) => { ouvintes[t] = f; }, location: { origin: 'https://exemplo.test' }, skipWaiting() {}, clients: { claim() {} } },
+    self: { addEventListener: (t, f) => { ouvintes[t] = f; }, location: new URL('https://exemplo.test/metodo-vof/sw.js'), skipWaiting() {}, clients: { claim() {} } },
     caches: { open: async () => ({ addAll: async () => {}, put: async () => {} }), match: async () => undefined, keys: async () => [], delete: async () => true },
     fetch: async () => ({ ok: true, type: 'basic', clone() { return this; } }), URL, Request: class { constructor(u) { this.url = u; } }, Response: { error: () => ({}) }, setTimeout, clearTimeout, Promise,
   });

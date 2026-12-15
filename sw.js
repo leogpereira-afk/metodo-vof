@@ -9,7 +9,7 @@
 //
 // A API NUNCA passa por aqui (supabase.co vai direto) e só o GET do próprio
 // site é tratado: fontes e qualquer outro endereço seguem o caminho normal.
-const CACHE = 'vof-shell-v6';
+const CACHE = 'vof-shell-v7';
 const SHELL = ['./', './index.html', './styles.css', './metodo.css', './config.js', './auth.js', './entrada-google.js',
   './store.js', './jornada-conteudo.js', './jornada-sync.js', './metodo.js', './app.js', './manifest.webmanifest', './favicon.svg', './icone-192.png', './icone-512.png',
   './assets/vof/conquista-primeiro.webp', './assets/vof/conquista-ritmo.webp', './assets/vof/conquista-base.webp', './assets/vof/conquista-trilha.webp',
@@ -33,13 +33,35 @@ const SHELL = ['./', './index.html', './styles.css', './metodo.css', './config.j
   './assets/vof/nav-turmas.svg',
   './assets/vof/nav-venda.svg'];
 
-self.addEventListener('install', e => {
-  // cache:'reload' busca da rede, não do cache HTTP do navegador (o Pages
-  // manda max-age=600): sem isto, a instalação guardaria a versão anterior.
-  e.waitUntil(caches.open(CACHE)
-    .then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))
-    .then(() => self.skipWaiting()));
-});
+// O build preenche os hashes dos arquivos estáticos. Em desenvolvimento,
+// sem hashes, a instalação continua buscando cada arquivo atualizado.
+const INTEGRIDADE = {};
+async function instalar() {
+  const cache = await caches.open(CACHE);
+  // O cache HTTP pode poupar a segunda transferência. A integridade é
+  // conferida pelo navegador até para respostas locais e para o HTML.
+  const verificar = Object.keys(INTEGRIDADE).length && 'integrity' in Request.prototype;
+  const pedidos = await Promise.all(SHELL.map(async url => {
+    if (!verificar) return new Request(url, {cache:'reload'});
+    const integrity = INTEGRIDADE[url];
+    if (!integrity) throw Error('Recurso sem integridade: ' + url);
+    // Conferir sem rede antes de começar o lote. Um recurso antigo não
+    // interrompe transferências já iniciadas dos demais arquivos.
+    try {
+      const local = await fetch(new Request(url, {integrity, mode:'same-origin', cache:'only-if-cached'}));
+      if (local.ok && !local.redirected && local.status !== 206) {
+        return new Request(url, {integrity, cache:'force-cache'});
+      }
+    } catch { /* Ausente ou divergente. Buscar da origem. */ }
+    return new Request(url, {integrity, cache:'reload'});
+  }));
+  // addAll revalida os bytes e grava tudo ou nada. Mesmo sem espaço em
+  // disco a versão ativa continua com os arquivos de um único pacote.
+  await cache.addAll(pedidos);
+  await self.skipWaiting();
+}
+self.addEventListener('install', e=>e.waitUntil(instalar()));
+
 
 // Apaga versões velhas DESTE sistema, e só delas. O cache é por endereço, e
 // os sistemas da casa moram todos em leogpereira-afk.github.io: apagar o que
@@ -51,13 +73,14 @@ self.addEventListener('activate', e => {
   )).then(() => self.clients.claim()));
 });
 
-function daRede(req) {
+function daRede(req, paginaCaderno) {
   // no-cache revalida com o servidor (ETag): barato e sempre atual. A
   // navegação vai como veio: ela não aceita opções novas e não pode receber
   // resposta redirecionada de um fetch feito aqui.
   const pedido = req.mode === 'navigate' ? fetch(req) : fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' });
   return pedido.then(resp => {
-    if (resp && resp.ok && resp.type === 'basic' && !resp.redirected) {
+    // O instalador é o único responsável por substituir a casca inteira.
+    if (paginaCaderno && resp && resp.ok && resp.status !== 206 && resp.type === 'basic' && !resp.redirected) {
       const copia = resp.clone();
       caches.open(CACHE).then(c => c.put(req, copia)).catch(() => {});
     }
@@ -71,12 +94,17 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   if (url.hostname.endsWith('supabase.co')) return;   // API sempre fresca, nunca do cache
   if (url.origin !== self.location.origin) return;    // só o próprio site
+  const base = new URL('./', self.location.href);
+  if (!url.pathname.startsWith(base.pathname)) return;
+  const caminho = url.pathname.slice(base.pathname.length);
+  const paginaCaderno = /^assets\/vof\/p\d+\.jpg$/.test(caminho);
+  if (!paginaCaderno && !SHELL.includes('./' + caminho)) return;
   e.respondWith(new Promise(resolve => {
     let respondido = false;
     const responder = r => { if (!respondido && r) { respondido = true; resolve(r); } };
-    const doCache = () => caches.match(req, { ignoreSearch: true });
+    const doCache = () => caches.match(req, { cacheName:CACHE, ignoreSearch: true });
     const lenta = setTimeout(() => { doCache().then(responder); }, 4000);
-    daRede(req).then(r => { clearTimeout(lenta); responder(r); })
+    daRede(req, paginaCaderno).then(r => { clearTimeout(lenta); responder(r); })
       .catch(() => { clearTimeout(lenta); doCache().then(hit => responder(hit || Response.error())); });
   }));
 });
